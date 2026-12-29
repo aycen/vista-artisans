@@ -218,6 +218,16 @@ input[type=date],input[type=time]{min-width:0;max-width:100%;-webkit-appearance:
 .photo form{position:absolute;top:4px;right:4px;margin:0}
 .photo-del{width:28px;height:28px;min-height:0;padding:0;border-radius:50%;background:rgba(0,0,0,.55);color:#fff;font-size:18px;line-height:1;box-shadow:none}
 .photo-add{cursor:pointer}
+.log-actions{gap:10px;margin-top:10px;flex-wrap:nowrap}.log-actions>*{flex:1}
+.log-previews{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:10px}
+.log-thumb{position:relative;aspect-ratio:1;border-radius:10px;overflow:hidden;background:var(--surface-2)}.log-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.log-thumb .photo-del{position:absolute;top:4px;right:4px}
+.log{position:relative;margin-left:6px;padding-left:16px;border-left:2px solid var(--line)}
+.log-entry{position:relative;background:var(--surface);border-radius:var(--radius);box-shadow:var(--shadow);padding:12px 14px;margin-bottom:12px}
+.log-entry::before{content:"";position:absolute;left:-23px;top:16px;width:10px;height:10px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px var(--bg)}
+.log-head{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:14px}.log-head .muted{font-size:13px}
+.log-note{margin-top:6px;font-size:15px}.log-entry .photos{margin-top:10px}
+.log-edit{margin-top:8px}.log-edit summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14px}.log-edit textarea{margin-top:8px;min-height:80px}
 .billed{margin:6px 0 14px}.billed-bar{display:flex;height:10px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);overflow:hidden}
 .billed-bar .paid,.billed-k i.paid{background:var(--green)}.billed-bar .sent,.billed-k i.sent{background:var(--accent);opacity:.55}
 .billed-k{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--text-2);margin-top:6px}
@@ -1539,7 +1549,7 @@ function schedulePage({ jobs, flash }) {
   return layout('Schedule', crewList(jobs, 'No open jobs.'), { flash, sub: 'Open jobs' });
 }
 
-function scheduleJobPage({ job, me, photos = [], flash }) {
+function scheduleJobPage({ job, me, log = [], flash }) {
   const hourly = job.my_pay_type === 'w2';
   return layout(job.project_name, html`
   <p style="margin:0 2px 14px">${pill(job.status, JOB_STATUS)}</p>
@@ -1560,7 +1570,7 @@ function scheduleJobPage({ job, me, photos = [], flash }) {
   </div>
   <h2>Scope of work</h2><div class="card pre">${job.scope || '—'}</div>
   ${job.notes ? html`<h2>Notes</h2><div class="card pre">${job.notes}</div>` : ''}
-  ${job.my_payout_cents == null ? '' : html`<h2 id="photos">Photos</h2>${photoSection(job.job_id, photos, (p) => p.uploaded_by === me)}`}`,
+  ${job.my_payout_cents == null ? '' : html`<h2 id="photos">Progress log</h2>${logSection(job.job_id, log, (x) => x === me)}`}`,
   { flash, back: { href: '/schedule', label: 'Jobs' } });
 }
 
@@ -2383,7 +2393,7 @@ function outstandingPage({ jobs }) {
   ${jobList(jobs, 'Every completed job is paid in full.', { owed: true })}`, { back: { href: '/', label: 'Home' } });
 }
 
-function jobPage({ job, client, changeOrders = [], offers = [], expenses, payments, crew = [], members = [], subCrew = [], subs = [], canEmail = false, invoices = [], invoicing = {}, photos = [], time = [], forms = {}, emails = [], flash }) {
+function jobPage({ job, client, changeOrders = [], offers = [], expenses, payments, crew = [], members = [], subCrew = [], subs = [], canEmail = false, invoices = [], invoicing = {}, log = [], time = [], forms = {}, emails = [], flash }) {
   const jf = forms.job || { values: { status: job.status, start_date: job.start_date || '', end_date: job.end_date || '', notes: job.notes, address: job.address }, errors: {} };
   const editDetails = Boolean(forms.job);
   const cf = forms.change || { values: {}, errors: {} }; // open the form again when a save had errors
@@ -2479,8 +2489,8 @@ function jobPage({ job, client, changeOrders = [], offers = [], expenses, paymen
     <div class="form-actions"><button type="submit" class="secondary">Add time</button></div>
   </form>` : ''}` : ''}
 
-  <h2 id="photos">Photos</h2>
-  ${photoSection(job.id, photos, () => true)}
+  <h2 id="photos">Progress log</h2>
+  ${logSection(job.id, log, () => true)}
 
   <h2>Expenses</h2>
   ${entryList(expenses, 'expenses', (e) => e.description, 'No expenses recorded.')}
@@ -2587,49 +2597,87 @@ function offerSection(job, offers, members, crew, of) {
 const sendWo = (jobId, key, val) => html`<form method="post" action="/jobs/${jobId}/work-order/send" style="display:inline" data-confirm="Email this work order now?">
   <input type="hidden" name="${key}" value="${val}"><button type="submit" class="link" style="font-size:14px">Email it</button></form>`;
 
-// Job photos: a grid of thumbnails (tap to open full size) plus an "Add photos" button.
-function photoSection(jobId, photos, canDelete) {
-  return html`${photos.length ? html`<div class="photos" id="photo-grid">${photos.map((p) => html`<div class="photo">
-    <a href="/photos/${p.id}" target="_blank" rel="noopener"><img src="/photos/${p.id}" alt="Job photo from ${fmtDate(p.created_at.slice(0, 10))}" loading="lazy"></a>
-    ${canDelete(p) ? html`<form method="post" action="/photos/${p.id}/delete" data-confirm="Delete this photo?"><button type="submit" class="photo-del" aria-label="Delete photo">×</button></form>` : ''}
-  </div>`)}</div>` : html`<div class="empty">No photos yet.</div>`}
-  <label class="btn secondary block photo-add" style="margin-top:10px">${icon('camera')}<span>Add photos</span>
-    <input type="file" accept="image/*" multiple hidden data-photo-upload="/jobs/${jobId}/photos"></label>
+// Progress log: post an update (a note and/or photos), then a timeline of updates, newest first, each stamped with who and when.
+// canChange(userId): whether this viewer may edit or delete what that person posted.
+const fmtStamp = (ts) => new Intl.DateTimeFormat('en-US', { timeZone: process.env.APP_TIMEZONE || 'America/Los_Angeles',
+  weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(ts));
+function logSection(jobId, log, canChange) {
+  return html`<form method="post" action="/jobs/${jobId}/log" class="form-card log-new" id="log-form" data-log-post="/jobs/${jobId}/log?json=1" data-photo-post="/jobs/${jobId}/photos" novalidate>
+    <label for="log-note">Add an update</label>
+    <textarea id="log-note" name="note" rows="2" maxlength="4000" placeholder="What got done, what's next…" style="min-height:76px"></textarea>
+    <div class="log-previews" id="log-previews" hidden></div>
+    <div class="row log-actions">
+      <label class="btn secondary photo-add" style="margin:0">${icon('camera')}<span>Add photos</span>
+        <input type="file" accept="image/*" multiple hidden id="log-files"></label>
+      <button type="submit" id="log-post">Post update</button>
+    </div>
+    <div class="hint" id="log-status">Each update is stamped with your name and the time.</div>
+  </form>
+  ${log.length ? html`<div class="log" id="progress-log">${log.map((e) => html`<div class="log-entry"${e.id ? raw(` id="log-${e.id}"`) : ''}>
+    <div class="log-head"><strong>${e.who}</strong><span class="muted">${fmtStamp(e.created_at)}</span></div>
+    ${e.note ? html`<div class="log-note pre">${e.note}</div>` : ''}
+    ${e.photos.length ? html`<div class="photos">${e.photos.map((p) => html`<div class="photo">
+      <a href="/photos/${p.id}" target="_blank" rel="noopener"><img src="/photos/${p.id}" alt="Job photo from ${fmtStamp(p.created_at)}" loading="lazy"></a>
+      ${canChange(p.uploaded_by) ? html`<form method="post" action="/photos/${p.id}/delete" data-confirm="Delete this photo?"><button type="submit" class="photo-del" aria-label="Delete photo">×</button></form>` : ''}
+    </div>`)}</div>` : ''}
+    ${e.id && canChange(e.created_by) ? html`<details class="log-edit"><summary>Edit</summary>
+      <form method="post" action="/log/${e.id}"><textarea name="note" rows="3" maxlength="4000" aria-label="Note">${e.note}</textarea>
+        <div class="row" style="gap:10px;margin-top:8px"><button type="submit" class="sm">Save</button></div></form>
+      <form method="post" action="/log/${e.id}/delete" data-confirm="Delete this update${e.photos.length ? ' and its photos' : ''}?" style="margin-top:8px">
+        <button type="submit" class="link" style="color:var(--red);font-size:14px">Delete update</button></form></details>` : ''}
+  </div>`)}</div>` : html`<div class="empty">No updates yet. Post a photo or a note to start the log.</div>`}
   <script>${raw(PHOTO_JS)}</script>`;
 }
-// Shrinks each chosen photo to JPEG (1600px on the long side) and uploads them one by one, then reloads.
+// Posting an update: shows the chosen photos, then posts the note, shrinks each photo to JPEG (1600px on the long side)
+// and uploads it to that update, and reloads. A note with no photos is posted as a plain form.
 const PHOTO_JS = `
 (function () {
-  document.querySelectorAll('[data-photo-upload]').forEach(function (inp) {
-    if (inp.dataset.ready) return; inp.dataset.ready = '1';
-    var label = inp.closest('label').querySelector('span');
-    function shrink(f) {
-      return new Promise(function (resolve, reject) {
-        var img = new Image();
-        img.onload = function () {
-          var scale = Math.min(1, 1600 / Math.max(img.width, img.height));
-          var c = document.createElement('canvas'); c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
-          var ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0, c.width, c.height);
-          URL.revokeObjectURL(img.src); resolve(c.toDataURL('image/jpeg', 0.82));
-        };
-        img.onerror = function () { reject(new Error('read')); };
-        img.src = URL.createObjectURL(f);
-      });
-    }
-    inp.addEventListener('change', async function () {
-      var files = Array.prototype.slice.call(inp.files); if (!files.length) return;
-      var failed = 0;
+  var f = document.getElementById('log-form'); if (!f || f.dataset.ready) return; f.dataset.ready = '1';
+  var inp = document.getElementById('log-files'), prev = document.getElementById('log-previews'), status = document.getElementById('log-status'),
+    btn = document.getElementById('log-post'), note = document.getElementById('log-note'), files = [];
+  function draw() {
+    prev.innerHTML = ''; prev.hidden = !files.length;
+    files.forEach(function (file, i) {
+      var d = document.createElement('div'); d.className = 'log-thumb';
+      var img = document.createElement('img'); img.src = URL.createObjectURL(file); img.alt = '';
+      var x = document.createElement('button'); x.type = 'button'; x.className = 'photo-del'; x.textContent = '×'; x.setAttribute('aria-label', 'Remove photo');
+      x.addEventListener('click', function () { files.splice(i, 1); draw(); });
+      d.appendChild(img); d.appendChild(x); prev.appendChild(d);
+    });
+  }
+  inp.addEventListener('change', function () { files = files.concat(Array.prototype.slice.call(inp.files)); inp.value = ''; draw(); });
+  function shrink(file) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image();
+      img.onload = function () {
+        var scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+        var c = document.createElement('canvas'); c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+        var ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(img.src); resolve(c.toDataURL('image/jpeg', 0.82));
+      };
+      img.onerror = function () { reject(new Error('read')); };
+      img.src = URL.createObjectURL(file);
+    });
+  }
+  f.addEventListener('submit', async function (e) {
+    if (!files.length) { if (!note.value.trim()) { e.preventDefault(); status.textContent = 'Write a note or add photos first.'; } return; }
+    e.preventDefault(); btn.disabled = true;
+    try {
+      status.textContent = 'Posting…';
+      var r = await fetch(f.dataset.logPost, { method: 'POST', body: new URLSearchParams({ note: note.value }) });
+      if (!r.ok) throw new Error('post');
+      var id = (await r.json()).id, failed = 0;
       for (var i = 0; i < files.length; i++) {
-        label.textContent = 'Uploading ' + (i + 1) + ' of ' + files.length + '…';
+        status.textContent = 'Uploading photo ' + (i + 1) + ' of ' + files.length + '…';
         try {
           var data = await shrink(files[i]);
-          var r = await fetch(inp.dataset.photoUpload, { method: 'POST', body: new URLSearchParams({ photo_data: data }) });
-          if (!r.ok) failed++;
-        } catch (e) { failed++; }
+          var p = await fetch(f.dataset.photoPost, { method: 'POST', body: new URLSearchParams({ photo_data: data, entry_id: id }) });
+          if (!p.ok) failed++;
+        } catch (err) { failed++; }
       }
       if (failed) alert(failed + ' photo' + (failed > 1 ? 's' : '') + " couldn't be added. Use JPG or PNG photos.");
-      location.hash = 'photos'; location.reload();
-    });
+      location.hash = 'log-' + id; location.reload();
+    } catch (err) { btn.disabled = false; status.textContent = "Couldn't post the update. Check your connection and try again."; }
   });
 })();`;
 

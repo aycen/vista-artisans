@@ -219,7 +219,7 @@ async function renderJob(db, org, id, extra = {}, status = 200) {
     canEmail: email.configured(),
     members: await db.all(`SELECT m.*, coalesce(p.pay_type, 'sub') AS pay_type, p.hourly_rate_cents FROM org_members(?) m
       LEFT JOIN member_pay p ON p.org_id = ? AND p.user_id = m.user_id`, org, org),
-    photos: await photosFor(db, id),
+    log: await progressLog(db, org, id),
     time: await timeFor(db, id),
     invoices: await db.all('SELECT * FROM invoices WHERE job_id = ? ORDER BY id DESC', id),
     invoicing: { enabled: !!(await payoutAccount(db, org)), testMode: stripe.testMode(), key: crypto.randomUUID() },
@@ -669,11 +669,16 @@ function parsePhoto(data) {
   return { photo: { data: buf, type } };
 }
 const jobHref = (org, jobId) => (org.role === 'admin' ? `/jobs/${jobId}` : `/schedule/${jobId}`);
-route('POST', '/jobs/:id/photos', async ({ db, org, id, form }) => {
+route('POST', '/jobs/:id/photos', async ({ db, org, id, form, user }) => {
   const ph = parsePhoto(form.get('photo_data'));
   if (ph.error) return page(422, ph.error, { 'Content-Type': 'text/plain; charset=utf-8' });
-  const r = await attempt(db, () => db.run('INSERT INTO job_photos (org_id, job_id, data, content_type) VALUES (?, ?, ?, ?)',
-    org.org_id, id, ph.photo.data, ph.photo.type));
+  // Photos posted with an update belong to it (only the person who posted the update adds to it).
+  const entryId = /^\d+$/.test(form.get('entry_id') || '') ? Number(form.get('entry_id')) : null;
+  if (entryId && !(await db.get('SELECT 1 FROM job_log_entries WHERE id = ? AND job_id = ? AND created_by = ?', entryId, id, user.id))) {
+    return page(404, 'That update was not found.', { 'Content-Type': 'text/plain; charset=utf-8' });
+  }
+  const r = await attempt(db, () => db.run('INSERT INTO job_photos (org_id, job_id, data, content_type, entry_id) VALUES (?, ?, ?, ?, ?)',
+    org.org_id, id, ph.photo.data, ph.photo.type, entryId));
   if (r.error) return page(404, 'You can only add photos to your own jobs.', { 'Content-Type': 'text/plain; charset=utf-8' });
   return redirect(`${jobHref(org, id)}?msg=Photo+added#photos`);
 }, { worker: true, maxBody: RECEIPT_BODY });
@@ -688,7 +693,48 @@ route('POST', '/photos/:id/delete', async ({ db, org, id }) => {
   const n = (await db.run('DELETE FROM job_photos WHERE id = ?', id)).changes;
   return redirect(`${jobHref(org, ph.job_id)}?msg=${n ? 'Photo+deleted' : 'Only+the+person+who+added+a+photo+can+delete+it'}#photos`);
 }, { worker: true });
-const photosFor = (db, jobId) => db.all(`SELECT id, uploaded_by, created_at FROM job_photos WHERE job_id = ? ORDER BY created_at DESC, id DESC`, jobId);
+// Progress log: updates (a note and/or photos) on a job, newest first, with who posted each. Photos added before the log
+// existed (no update) are grouped by person and day, so they still read as updates.
+async function progressLog(db, orgId, jobId) {
+  const names = Object.fromEntries((await db.all('SELECT user_id::text AS id, full_name, email FROM org_members(?)', orgId))
+    .map((m) => [m.id, m.full_name || m.email.split('@')[0]]));
+  const entries = await db.all(`SELECT id, note, created_by::text AS created_by, created_at, updated_at FROM job_log_entries WHERE job_id = ?
+    ORDER BY created_at DESC, id DESC`, jobId);
+  const photos = await db.all(`SELECT id, entry_id, uploaded_by::text AS uploaded_by, created_at,
+      to_char(created_at AT TIME ZONE ?, 'YYYY-MM-DD') AS day FROM job_photos WHERE job_id = ? ORDER BY created_at, id`, APP_TIMEZONE, jobId);
+  const byEntry = {};
+  for (const p of photos.filter((x) => x.entry_id)) (byEntry[p.entry_id] ||= []).push(p);
+  const log = entries.map((e) => ({ ...e, photos: byEntry[e.id] || [], who: names[e.created_by] || 'Former team member' }));
+  const loose = {};
+  for (const p of photos.filter((x) => !x.entry_id)) (loose[`${p.uploaded_by}|${p.day}`] ||= []).push(p);
+  for (const group of Object.values(loose)) {
+    log.push({ id: null, note: '', created_by: group[0].uploaded_by, created_at: group[0].created_at, photos: group,
+      who: names[group[0].uploaded_by] || 'Former team member' });
+  }
+  return log.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+}
+const LOG_NOTE_MAX = 4000;
+// Post an update. With ?json=1 (the page's script, when photos follow) it answers with the update's id.
+route('POST', '/jobs/:id/log', async ({ db, org, id, form, url }) => {
+  const note = str(form.get('note'), LOG_NOTE_MAX);
+  const json = url.searchParams.has('json');
+  if (!note && !json) return redirect(`${jobHref(org, id)}?msg=${encodeURIComponent('Write a note or add photos to post an update.')}#photos`);
+  const r = await attempt(db, () => db.get('INSERT INTO job_log_entries (org_id, job_id, note) VALUES (?, ?, ?) RETURNING id', org.org_id, id, note));
+  if (r.error) return page(404, 'You can only post updates on your own jobs.', { 'Content-Type': 'text/plain; charset=utf-8' });
+  if (json) return { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: r.value.id }) };
+  return redirect(`${jobHref(org, id)}?msg=Update+posted#photos`);
+}, { worker: true });
+const logEntry = (db, org, id) => db.get('SELECT * FROM job_log_entries WHERE id = ? AND org_id = ?', id, org.org_id);
+route('POST', '/log/:id', async ({ db, org, id, form, user }) => {
+  const e = await logEntry(db, org, id); if (!e) return notFound();
+  const n = (await db.run('UPDATE job_log_entries SET note = ?, updated_at = now() WHERE id = ?', str(form.get('note'), LOG_NOTE_MAX), id)).changes;
+  return redirect(`${jobHref(org, e.job_id)}?msg=${n ? 'Update+saved' : 'Only+the+person+who+posted+an+update+can+change+it'}#log-${id}`);
+}, { worker: true });
+route('POST', '/log/:id/delete', async ({ db, org, id }) => {
+  const e = await logEntry(db, org, id); if (!e) return notFound();
+  const n = (await db.run('DELETE FROM job_log_entries WHERE id = ?', id)).changes;
+  return redirect(`${jobHref(org, e.job_id)}?msg=${n ? 'Update+deleted' : 'Only+the+person+who+posted+an+update+can+delete+it'}#photos`);
+}, { worker: true });
 
 // Time clock: W-2 crew clock in and out on their own jobs; admins can add, end or delete entries.
 route('POST', '/schedule/:id/clock-in', async ({ db, org, id }) => {
@@ -1302,7 +1348,7 @@ route('GET', '/schedule/:id', async (ctx) => {
   const job = org.role === 'admin' ? await db.get('SELECT * FROM worker_schedule(?) WHERE job_id = ?', org.org_id, id)
     : (await crewJobs(db, org)).find((j) => Number(j.job_id) === id);
   if (!job) return notFound();
-  return ok(v.scheduleJobPage({ job, me: ctx.user.id, photos: await photosFor(db, id), flash: url.searchParams.get('msg') }));
+  return ok(v.scheduleJobPage({ job, me: ctx.user.id, log: await progressLog(db, org.org_id, id), flash: url.searchParams.get('msg') }));
 }, { worker: true });
 
 // Deleting a job (with a confirmation page first). Its estimate stays, so the job can be made again from it.
@@ -2195,7 +2241,7 @@ async function health() {
         to_regclass('public.sms_messages') IS NOT NULL AS sms_inbox, to_regclass('public.change_orders') IS NOT NULL AS change_orders,
         to_regclass('public.job_offers') IS NOT NULL AS crew_portal,
         EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'job_offers' AND column_name = 'respond_by') AS offer_deadline,
-        to_regclass('public.calendar_events') IS NOT NULL AS events`);
+        to_regclass('public.calendar_events') IS NOT NULL AS events, to_regclass('public.job_log_entries') IS NOT NULL AS progress_log`);
       if (!r.rows[0].payouts) throw new Error('Run supabase/migrations/0003_payouts.sql in the Supabase SQL Editor.');
       if (!r.rows[0].join_codes) throw new Error('Run supabase/migrations/0004_join_codes_and_job_dates.sql in the Supabase SQL Editor.');
       if (!r.rows[0].profiles) throw new Error('Run supabase/migrations/0005_company_profile_and_completion.sql in the Supabase SQL Editor.');
@@ -2214,6 +2260,7 @@ async function health() {
       if (!r.rows[0].crew_portal) throw new Error('Run supabase/migrations/0020_crew_portal.sql in the Supabase SQL Editor.');
       if (!r.rows[0].offer_deadline) throw new Error('Run supabase/migrations/0021_offer_deadline.sql in the Supabase SQL Editor.');
       if (!r.rows[0].events) throw new Error('Run supabase/migrations/0022_calendar_events.sql in the Supabase SQL Editor.');
+      if (!r.rows[0].progress_log) throw new Error('Run supabase/migrations/0023_progress_log.sql in the Supabase SQL Editor.');
     }),
     auth: await check(async () => { if ((await auth.getUser('not-a-real-token')) !== null) throw new Error('unexpected'); }),
   };

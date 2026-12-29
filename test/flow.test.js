@@ -1113,6 +1113,24 @@ test('W-2 time clock vs subcontractor payouts, job photos, appearance stops forc
   assert.equal((await post(`/jobs/${deck}/photos`, { photo_data: png })).status, 404);
   as('dave'); r = await post(`/photos/${photo}/delete`, {}); assert.match(r.location, /Photo\+deleted/);
 
+  // Progress log: updates with a note and photos, stamped with who and when; only the poster (or an admin) changes them
+  assert.match((await getPage(`/schedule/${deck}`)).body, /id="log-form"/);
+  r = await post(`/jobs/${deck}/log`, { note: '' }); assert.match(decodeURIComponent(r.location), /Write a note or add photos/);
+  r = await post(`/jobs/${deck}/log`, { note: 'Primed the walls\nFirst coat tomorrow' }); assert.match(r.location, /Update\+posted/);
+  r = await post(`/jobs/${deck}/log?json=1`, { note: 'Trim done' }); assert.equal(r.status, 200);
+  const entry2 = JSON.parse(r.body).id;
+  assert.equal((await post(`/jobs/${deck}/photos`, { photo_data: png, entry_id: String(entry2) })).status, 303);
+  assert.equal((await post(`/jobs/${deck}/photos`, { photo_data: png })).status, 303); // a photo on its own still shows
+  let logPage = (await getPage(`/schedule/${deck}`)).body;
+  assert.match(logPage, /Primed the walls\nFirst coat tomorrow/); assert.match(logPage, new RegExp(`id="log-${entry2}"[\\s\\S]*?Trim done[\\s\\S]*?src="/photos/`));
+  assert.ok(logPage.indexOf('Trim done') < logPage.indexOf('Primed the walls'), 'newest first');
+  assert.match(logPage, /class="log-head"><strong>[^<]+<\/strong><span class="muted">\w{3}, \w{3} \d+, \d{4}, \d+:\d\d [AP]M/);
+  r = await post(`/log/${entry2}`, { note: 'Trim and doors done' }); assert.match(r.location, /Update\+saved/);
+  as('alice'); logPage = (await getPage(`/jobs/${deck}`)).body; assert.match(logPage, /Trim and doors done/); assert.match(logPage, new RegExp(`/log/${entry2}/delete`));
+  as('bob'); assert.equal((await post(`/log/${entry2}`, { note: 'x' })).status, 404); assert.equal((await post(`/jobs/${deck}/log`, { note: 'x' })).status, 404);
+  as('dave'); r = await post(`/log/${entry2}/delete`, {}); assert.match(r.location, /Update\+deleted/);
+  assert.equal((await dbClient.query('SELECT count(*)::int AS n FROM job_photos WHERE entry_id = $1', [entry2])).rows[0].n, 0, 'its photos go with it');
+
   // Picking Light or Dark tells the browser not to recolor the page
   await post('/account/theme', { theme: 'light' });
   assert.match((await getPage('/')).body, /<meta name="color-scheme" content="only light">/);
