@@ -1570,13 +1570,13 @@ function growthBadge(m) {
   if (!m.prevCents) {
     return html`<span class="delta" id="revenue-growth">${m.revenueCents ? 'None by this point last month' : 'No jobs completed yet'}</span>`;
   }
-  const pct = ((m.revenueCents - m.prevCents) / m.prevCents) * 100;
+  const pct = (((m.toDateCents ?? m.revenueCents) - m.prevCents) / m.prevCents) * 100;
   const shown = `${pct >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(Math.abs(pct) < 10 ? 1 : 0)}%`;
   return html`<span class="delta" id="revenue-growth" title="Compared with the ${m.prevLabel}">${pct >= 0 ? "▲" : "▼"} ${shown} vs last month</span>`;
 }
 
 // Revenue by month inside the revenue box: 4 months back, this month (highlighted) and next month.
-// Each bar is the value of jobs completed that month, with jobs booked for that month stacked on top (outlined).
+// Each bar is the value of completed jobs ending that month, with jobs booked for that month stacked on top (outlined).
 // Tap a month to see it in the big number.
 function heroChart(rows) {
   const max = Math.max(...rows.map((r) => r.cents + r.booked));
@@ -1592,7 +1592,7 @@ function heroChart(rows) {
     <script>${raw(`(function(){var c=document.getElementById('revenue-chart'),h=c.closest('.hero'),v=h.querySelector('#month-revenue'),k=h.querySelector('.hero-k'),s=h.querySelector('.hero-s'),d=h.querySelector('.delta'),cols=c.querySelectorAll('.bar-col');
       function show(b){cols.forEach(function(x){x.classList.remove('on')});b.classList.add('on');var rel=+b.dataset.rel,bk=b.dataset.b;
         if(rel>0){v.textContent=bk||'$0.00';k.textContent='Booked · '+b.dataset.l;s.textContent='Value of jobs scheduled to finish that month';}
-        else{v.textContent=b.dataset.v;k.textContent='Revenue · '+b.dataset.l;s.textContent=(rel===0?'Value of jobs completed this month':'Value of jobs completed that month')+(bk?' · '+bk+' more booked':'');}
+        else{v.textContent=b.dataset.v;k.textContent='Revenue · '+b.dataset.l;s.textContent=(rel===0?'Completed jobs ending this month':'Completed jobs ending that month')+(bk?' · '+bk+' more booked':'');}
         if(d)d.style.visibility=rel===0?'':'hidden';}
       cols.forEach(function(b){b.addEventListener('click',function(){show(b)});b.addEventListener('focus',function(){show(b)});});
       var cur=c.querySelector('.bar-col.cur');if(cur&&cur.dataset.b)s.textContent+=' · '+cur.dataset.b+' more booked';})();`)}</script>
@@ -1617,7 +1617,7 @@ function homePage({ openEstimates, activeJobs, outstandingCents, month, revenueB
   <div class="hero">
     <div class="hero-top"><div class="k hero-k">Revenue · ${month.label}</div>${growthBadge(month)}</div>
     <div class="v" id="month-revenue">${fmt(month.revenueCents)}</div>
-    <div class="s hero-s">Value of jobs completed this month</div>
+    <div class="s hero-s">Completed jobs ending this month</div>
     ${revenueByMonth?.length ? heroChart(revenueByMonth) : ''}
   </div>
   <div class="stats four">

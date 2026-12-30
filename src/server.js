@@ -300,30 +300,33 @@ route('GET', '/', async (ctx) => {
   const activeJobs = (await db.all(`${JOB_LIST_SQL} WHERE jobs.org_id = ? AND jobs.status = 'in_progress'
     ORDER BY jobs.start_date NULLS LAST, jobs.id`, o)).map(withJobMath);
   const allJobs = (await db.all(`${JOB_LIST_SQL} WHERE jobs.org_id = ?`, o)).map(withJobMath);
-  // Revenue = the contract value of completed jobs, counted in the month each was completed (APP_TIMEZONE).
+  // Revenue = the contract value of completed jobs, counted in the month of each job's end date
+  // (the day it was marked complete, in APP_TIMEZONE, when it has no end date).
   // Outstanding = what's still owed on completed jobs: their revenue minus payments received on them.
   const outstandingCents = allJobs.filter((j) => j.status === 'completed').reduce((s, j) => s + Math.max(0, j.balance_cents), 0);
-  // Growth compares this month with the same days of last month (1st through today's day number), so early-month numbers are fair.
-  // Gross profit this month = contract - expenses - payouts of jobs completed this month.
+  // Growth compares this month so far with the same days of last month (1st through today's day number), so early-month numbers are fair.
+  // Gross profit this month = contract - expenses - payouts of completed jobs that end this month.
   const m = await db.get(`WITH d AS (SELECT (now() AT TIME ZONE ?)::date AS today),
       m AS (SELECT today, date_trunc('month', today)::date AS start, (date_trunc('month', today) - interval '1 month')::date AS prev FROM d),
-      c AS (SELECT t.contract_cents, t.contract_cents - t.expenses_cents - t.payouts_cents AS profit, (j.completed_at AT TIME ZONE ?)::date AS day
-        FROM job_totals t JOIN jobs j ON j.id = t.job_id WHERE j.org_id = ? AND j.status = 'completed' AND j.completed_at IS NOT NULL)
+      c AS (SELECT t.contract_cents, t.contract_cents - t.expenses_cents - t.payouts_cents AS profit, coalesce(j.end_date, (j.completed_at AT TIME ZONE ?)::date) AS day
+        FROM job_totals t JOIN jobs j ON j.id = t.job_id WHERE j.org_id = ? AND j.status = 'completed'
+          AND (j.end_date IS NOT NULL OR j.completed_at IS NOT NULL))
     SELECT to_char(m.start, 'FMMonth YYYY') AS label, to_char(m.prev, 'FMMonth') AS prev_label,
-      (SELECT coalesce(sum(contract_cents), 0) FROM c WHERE day >= m.start AND day <= m.today) AS revenue,
+      (SELECT coalesce(sum(contract_cents), 0) FROM c WHERE day >= m.start AND day < m.start + interval '1 month') AS revenue,
+      (SELECT coalesce(sum(contract_cents), 0) FROM c WHERE day >= m.start AND day <= m.today) AS revenue_to_date,
       (SELECT coalesce(sum(contract_cents), 0) FROM c WHERE day >= m.prev AND day <= least(m.prev + (m.today - m.start), m.start - 1)) AS prev_revenue,
-      (SELECT count(*) FROM c WHERE day >= m.start AND day <= m.today) AS completed_jobs,
-      (SELECT coalesce(sum(profit), 0) FROM c WHERE day >= m.start AND day <= m.today) AS profit
+      (SELECT count(*) FROM c WHERE day >= m.start AND day < m.start + interval '1 month') AS completed_jobs,
+      (SELECT coalesce(sum(profit), 0) FROM c WHERE day >= m.start AND day < m.start + interval '1 month') AS profit
     FROM m`, APP_TIMEZONE, APP_TIMEZONE, o);
-  const month = { label: m.label, prevLabel: `same days of ${m.prev_label}`, revenueCents: m.revenue, prevCents: m.prev_revenue,
+  const month = { label: m.label, prevLabel: `same days of ${m.prev_label}`, revenueCents: m.revenue, toDateCents: m.revenue_to_date, prevCents: m.prev_revenue,
     completedJobs: Number(m.completed_jobs), profitCents: m.profit };
-  // Revenue by month: 4 months back, this month and next month. Completed = value of jobs completed that month;
+  // Revenue by month: 4 months back, this month and next month. Completed = value of completed jobs ending that month;
   // booked = jobs not completed yet, in the month they're scheduled to finish (end date, else start date).
   const revenueByMonth = (await db.all(`WITH d AS (SELECT date_trunc('month', (now() AT TIME ZONE ?)::date)::date AS cur),
       ms AS (SELECT generate_series(cur - interval '4 months', cur + interval '1 month', interval '1 month')::date AS start, cur FROM d)
     SELECT to_char(ms.start, 'Mon') AS label, to_char(ms.start, 'FMMonth YYYY') AS long_label, sign(ms.start - ms.cur)::int AS rel,
       (SELECT coalesce(sum(j.contract_cents), 0) FROM jobs j WHERE j.org_id = ? AND j.status = 'completed'
-        AND date_trunc('month', j.completed_at AT TIME ZONE ?)::date = ms.start) AS cents,
+        AND date_trunc('month', coalesce(j.end_date, (j.completed_at AT TIME ZONE ?)::date))::date = ms.start) AS cents,
       (SELECT coalesce(sum(j.contract_cents), 0) FROM jobs j WHERE j.org_id = ? AND j.status <> 'completed'
         AND date_trunc('month', coalesce(j.end_date, j.start_date))::date = ms.start) AS booked
     FROM ms ORDER BY ms.start`, APP_TIMEZONE, o, APP_TIMEZONE, o))
@@ -1107,10 +1110,10 @@ function reportRange(period) {
 }
 async function reportData(db, org, period) {
   const [from, to] = reportRange(period);
-  const jobs = (await db.all(`SELECT jobs.*, clients.name AS client_name, (jobs.completed_at AT TIME ZONE ?)::date AS completed_on, ${JOB_TOTALS_SQL}
+  const jobs = (await db.all(`SELECT jobs.*, clients.name AS client_name, coalesce(jobs.end_date, (jobs.completed_at AT TIME ZONE ?)::date) AS completed_on, ${JOB_TOTALS_SQL}
     FROM jobs JOIN clients ON clients.id = jobs.client_id
-    WHERE jobs.org_id = ? AND jobs.status = 'completed' AND (jobs.completed_at AT TIME ZONE ?)::date BETWEEN ? AND ?
-    ORDER BY jobs.completed_at DESC, jobs.id DESC`, APP_TIMEZONE, org, APP_TIMEZONE, from, to)).map(withJobMath);
+    WHERE jobs.org_id = ? AND jobs.status = 'completed' AND coalesce(jobs.end_date, (jobs.completed_at AT TIME ZONE ?)::date) BETWEEN ? AND ?
+    ORDER BY coalesce(jobs.end_date, (jobs.completed_at AT TIME ZONE ?)::date) DESC, jobs.id DESC`, APP_TIMEZONE, org, APP_TIMEZONE, from, to, APP_TIMEZONE)).map(withJobMath);
   const ids = jobs.map((j) => j.id);
   const crew = ids.length ? await db.all(`SELECT j.id AS job_id, j.project_name, t.user_id::text AS key, coalesce(nullif(t.full_name, ''), t.email) AS name,
       CASE WHEN t.pay_type = 'w2' THEN 'W-2' ELSE 'Subcontractor' END AS kind, t.payout_cents + t.labor_cents AS cents, t.minutes
@@ -1130,7 +1133,7 @@ const reportPeriod = (url) => (REPORT_PERIODS[url.searchParams.get('period')] ? 
 route('GET', '/reports', async ({ db, org, url }) => ok(v.reportsPage({ ...(await reportData(db, org.org_id, reportPeriod(url))), periods: REPORT_PERIODS })));
 route('GET', '/reports/jobs.csv', async ({ db, org, url }) => {
   const d = await reportData(db, org.org_id, reportPeriod(url));
-  return csvResponse(`Jobs ${d.from} to ${d.to}.csv`, [['Job', 'Client', 'Address', 'Completed', 'Contract', 'Payments received', 'Expenses', 'Crew pay', 'Gross profit', 'Margin %'],
+  return csvResponse(`Jobs ${d.from} to ${d.to}.csv`, [['Job', 'Client', 'Address', 'End date', 'Contract', 'Payments received', 'Expenses', 'Crew pay', 'Gross profit', 'Margin %'],
     ...d.jobs.map((j) => [j.project_name, j.client_name, j.address, j.completed_on, plain(j.contract_cents), plain(j.payments_cents), plain(j.expenses_cents),
       plain(j.payouts_cents), plain(j.gross_profit_cents), j.contract_cents ? ((j.gross_profit_cents / j.contract_cents) * 100).toFixed(1) : ''])]);
 });
@@ -1262,7 +1265,7 @@ for (const kind of ['expenses', 'payments']) {
 
 // Crew: an overview and the jobs they're assigned to (open and completed), from crew_jobs().
 const crewJobs = (db, org) => db.all(`SELECT *, start_date::text AS start_date, end_date::text AS end_date,
-    to_char(completed_at AT TIME ZONE ?, 'YYYY') AS completed_year FROM crew_jobs(?)`, APP_TIMEZONE, org.org_id);
+    to_char(coalesce(end_date, (completed_at AT TIME ZONE ?)::date), 'YYYY') AS completed_year FROM crew_jobs(?)`, APP_TIMEZONE, org.org_id);
 const todayIn = async (db) => (await db.get('SELECT (now() AT TIME ZONE ?)::date::text AS d', APP_TIMEZONE)).d;
 async function crewHome({ db, org, url, user }, extra = {}, status = 200) {
   const today = await todayIn(db);
@@ -1485,7 +1488,8 @@ route('GET', '/team/:uid', async ({ db, org, user, uid, url }) => {
   const done = jobs.filter((j) => j.status === 'completed');
   const totals = {
     earned: sum(done), upcoming: sum(jobs.filter((j) => j.status !== 'completed')), yearLabel: year,
-    year: sum(done.filter((j) => j.completed_at && new Date(j.completed_at).toLocaleString('en-CA', { timeZone: APP_TIMEZONE, year: 'numeric' }) === year)),
+    year: sum(done.filter((j) => (j.end_date ? String(j.end_date).slice(0, 4)
+      : j.completed_at && new Date(j.completed_at).toLocaleString('en-CA', { timeZone: APP_TIMEZONE, year: 'numeric' })) === year)),
   };
   const pay = (await db.get('SELECT pay_type, hourly_rate_cents FROM member_pay WHERE org_id = ? AND user_id = ?::uuid', org.org_id, uid))
     || { pay_type: 'sub', hourly_rate_cents: null };

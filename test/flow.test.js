@@ -264,10 +264,12 @@ test('full workflow', async () => {
   // 8. Complete job (with start and end dates and notes); the end can't come before the start
   r = await post(`/jobs/${jobId}`, { status: 'completed', start_date: '2026-11-03', end_date: '2026-11-01', notes: 'Gate code 1234' });
   assert.equal(r.status, 422); assert.match(r.body, /End date can(&#39;|')t be before the start date/); assert.match(r.body, /Gate code 1234/);
-  r = await post(`/jobs/${jobId}`, { status: 'completed', start_date: '2026-11-03', end_date: '2026-11-07', notes: 'Gate code 1234' }); assert.equal(r.status, 303);
+  // Revenue counts by end date, so this job ends today (Pacific) to land in this month
+  const endDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date()), startDay = endDay.slice(0, 8) + '01';
+  r = await post(`/jobs/${jobId}`, { status: 'completed', start_date: startDay, end_date: endDay, notes: 'Gate code 1234' }); assert.equal(r.status, 303);
   page = (await getPage(`/jobs/${jobId}`)).body;
   assert.match(page, /Gross profit \(final\)/); assert.doesNotMatch(page, /\(provisional\)/);
-  assert.match(page, /Gate code 1234/); assert.match(page, /value="2026-11-03"/); assert.match(page, /value="2026-11-07"/);
+  assert.match(page, /Gate code 1234/); assert.match(page, new RegExp(`value="${startDay}"`)); assert.match(page, new RegExp(`value="${endDay}"`));
 
   // Completed job leaves the active list but its balance still counts as outstanding;
   // its gross profit counts toward this month's gross profit (completed today).
@@ -359,12 +361,12 @@ test('full workflow', async () => {
   as('carol');
   page = (await getPage(`/jobs/${jobId}`)).body;
   assert.equal(stat(page, 'contract'), '$4,552.50');
-  // Home shows this month's revenue: contract value of jobs completed this month (Pacific time by default); payments don't change it.
+  // Home shows this month's revenue: contract value of completed jobs, by end date (else the day marked complete, Pacific time by default); payments don't change it.
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
   const monthRevenue = async () => (await getPage('/')).body.match(/id="month-revenue">([^<]+)</)[1];
   const expectedRevenue = async () => fmt(Number((await dbClient.query(
     `SELECT coalesce(sum(contract_cents), 0) AS c FROM jobs WHERE org_id = (SELECT org_id FROM jobs WHERE id = $2) AND status = 'completed'
-      AND to_char(completed_at AT TIME ZONE 'America/Los_Angeles', 'YYYY-MM') = $1`, [today.slice(0, 7), jobId])).rows[0].c));
+      AND to_char(coalesce(end_date, (completed_at AT TIME ZONE 'America/Los_Angeles')::date), 'YYYY-MM') = $1`, [today.slice(0, 7), jobId])).rows[0].c));
   assert.equal(await monthRevenue(), await expectedRevenue());
   assert.match(await monthRevenue(), /^\$4,5/);
   const before = await monthRevenue();
@@ -376,6 +378,12 @@ test('full workflow', async () => {
   assert.match(page, /id="revenue-chart"/); assert.match(page, /aria-label="[A-Z][a-z]+ \d{4}: \$4,5/);
 
   assert.match((await getPage('/')).body, /id="revenue-growth"/);
+  // A job marked complete today but with an end date last month counts in last month
+  const lastMonth = (await dbClient.query(`SELECT to_char(date_trunc('month', $1::date) - interval '1 day', 'YYYY-MM-DD') AS d`, [today])).rows[0].d;
+  const saved = (await dbClient.query('SELECT start_date::text AS s, end_date::text AS e FROM jobs WHERE id = $1', [jobId])).rows[0];
+  await dbClient.query('UPDATE jobs SET start_date = $2, end_date = $2 WHERE id = $1', [jobId, lastMonth]);
+  assert.equal(await monthRevenue(), await expectedRevenue()); assert.doesNotMatch(await monthRevenue(), /^\$4,5/);
+  await dbClient.query('UPDATE jobs SET start_date = $2, end_date = $3 WHERE id = $1', [jobId, saved.s, saved.e]);
 
   // Jobs calendar: the deck job (Nov 10-12) shows on each of its days, and not after
   const dayList = async (d) => (await getPage(`/jobs?day=${d}`)).body.split('All jobs')[0];
@@ -1612,7 +1620,7 @@ test('change orders signed by the client, the client portal, and reports with CS
     assert.match(page, /Top clients/); assert.match(page, /9 Oak St/);
     assert.equal(stat((await getPage('/reports?period=last_year')).body, 'revenue'), '$0.00');
     r = await getPage('/reports/jobs.csv?period=this_year');
-    assert.match(r.type, /text\/csv/); assert.match(r.body, /^Job,Client,Address,Completed,Contract/);
+    assert.match(r.type, /text\/csv/); assert.match(r.body, /^Job,Client,Address,End date,Contract/);
     assert.match(r.body, /9 Oak St,Ann Cole,9 Oak St,\d{4}-\d\d-\d\d,4500\.00,0\.00,0\.00,0\.00,4500\.00,100\.0/);
     assert.match(r.body, /"'=HYPERLINK\(""x""\)"/); assert.match(r.body, /,-200\.00,/);
     assert.match((await getPage('/reports/expenses.csv')).body, /Paint,1200\.00,1 Elm St/);
