@@ -2176,7 +2176,7 @@ function changeOrderPublicPage({ client, co, job, company, hasLogo, token, value
   </div>
   <div class="card flush"><table class="lines"><tbody>
     <tr><td>Contract before this change</td><td class="num">${fmt(before)}</td></tr>
-    <tr><td>${co.amount_cents > 0 ? 'This change adds' : 'This change takes off'}</td><td class="num">${fmt(Math.abs(co.amount_cents))}</td></tr></tbody>
+    <tr><td>${co.amount_cents > 0 ? 'This change adds' : 'This change removes'}</td><td class="num">${fmt(Math.abs(co.amount_cents))}</td></tr></tbody>
     <tfoot><tr><td>New contract total</td><td class="num" data-k="new-total">${fmt(before + co.amount_cents)}</td></tr></tfoot></table></div>
   ${co.status === 'approved' ? html`<div class="card pub-ok" id="approved"><div class="row" style="gap:10px"><span class="icon-bubble" style="background:var(--green-soft);color:var(--green)">${icon('check')}</span>
     <div><strong>Approved${co.signer_name ? ` by ${co.signer_name}` : ''}</strong><div class="muted" style="font-size:14px">${fmtWhen(co.approved_at)}</div></div></div></div>` : ''}
@@ -2543,10 +2543,12 @@ function changeOrderSection(job, client, changeOrders, cf, canEmail) {
         : co.status === 'declined' ? `Declined${co.decline_reason ? `: “${co.decline_reason}”` : ''}`
           : co.sent_at ? `Sent to ${co.sent_to} · ${fmtWhen(co.sent_at)}` : 'Not sent yet'}</div>
       ${co.status !== 'approved' ? html`<div class="row" style="gap:12px;margin-top:6px;flex-wrap:wrap">
-        ${coAction(`/change-orders/${co.id}/approve`, 'Mark approved', `Mark this approved? ${co.amount_cents > 0 ? `${fmt(co.amount_cents)} will be added to the contract.` : `${fmt(-co.amount_cents)} will be taken off the contract.`}`)}
+        ${coAction(`/change-orders/${co.id}/approve`, 'Mark approved', `Mark this approved? ${co.amount_cents > 0 ? `${fmt(co.amount_cents)} will be added to the contract.` : `${fmt(-co.amount_cents)} will be removed from the contract.`}`)}
         ${canEmail ? coAction(`/change-orders/${co.id}/send`, co.sent_at ? 'Email again' : 'Email to client') : ''}
         <a href="/c/${client.portal_token}/co/${co.id}?preview=1" style="font-size:14px;font-weight:600" target="_blank" rel="noopener">Client's page</a>
-        ${coAction(`/change-orders/${co.id}/delete`, 'Delete', 'Delete this change order?')}</div>` : ''}</div>
+        ${coAction(`/change-orders/${co.id}/delete`, 'Delete', 'Delete this change order?')}</div>`
+      : html`<div class="row" style="gap:12px;margin-top:6px">${coAction(`/change-orders/${co.id}/delete`, 'Delete',
+        `Delete this approved change order? ${co.amount_cents > 0 ? `${fmt(co.amount_cents)} will be removed from the contract.` : `${fmt(-co.amount_cents)} will be added back to the contract.`}`)}</div>`}</div>
     <div class="r"><span class="amt">${signed(co.amount_cents)}</span>${pill(co.status, CO_STATUS)}</div></div>`)}</div>`
     : open ? '' : html`<p class="hint" style="margin:0 4px 12px">Extra work came up? Add a change order and your client signs it from their phone. Once approved, it's added to the contract.</p>`}
   <form method="post" action="/jobs/${job.id}/change-orders" class="form-card" id="change-form" novalidate${open ? '' : ' hidden'}>
@@ -2554,7 +2556,7 @@ function changeOrderSection(job, client, changeOrders, cf, canEmail) {
     <input id="co-title" name="title" value="${cf.values.title ?? ''}" class="${inv(cf.errors, 'title')}" placeholder="Paint the hallway ceiling">${fieldErr(cf.errors, 'title')}
     ${textarea('details', 'Details (optional)', cf.values, cf.errors, { placeholder: 'What exactly is included' })}
     <div class="seg" role="radiogroup" aria-label="Add to or reduce the contract" style="margin-top:12px">
-      ${[['add', 'Add to contract'], ['credit', 'Reduce from contract']].map(([k, l]) => html`<label class="${kind === k ? 'on' : ''}" style="flex:1;text-align:center"><input type="radio" name="kind" value="${k}" ${kind === k ? raw('checked') : ''}>${l}</label>`)}
+      ${[['add', 'Add to contract'], ['credit', 'Remove from contract']].map(([k, l]) => html`<label class="${kind === k ? 'on' : ''}" style="flex:1;text-align:center"><input type="radio" name="kind" value="${k}" ${kind === k ? raw('checked') : ''}>${l}</label>`)}
     </div>
     ${input('amount', 'Amount ($)', cf.values, cf.errors, { inputmode: 'decimal' })}
     <label class="check"><input type="radio" name="approval" value="send" ${approval === 'send' ? raw('checked') : ''}> <span>Send to ${client.name} to sign${client.email && canEmail ? ` (${client.email})` : ''}</span></label>

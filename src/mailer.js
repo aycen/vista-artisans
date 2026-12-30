@@ -160,7 +160,7 @@ const templates = {
     content: {
       heading: `Change order for ${job.project_name}`,
       paragraphs: [`Hi ${firstName(client.name)},`, `${co.title}${co.details ? `\n${co.details}` : ''}`,
-        co.amount_cents > 0 ? `This adds ${fmt(co.amount_cents)} to your contract.` : `This takes ${fmt(-co.amount_cents)} off your contract.`],
+        co.amount_cents > 0 ? `This adds ${fmt(co.amount_cents)} to your contract.` : `This removes ${fmt(-co.amount_cents)} from your contract.`],
       button: { label: 'Review and sign', url },
       note: 'You can review the change and approve it online with your signature.',
     },
@@ -188,7 +188,7 @@ const templates = {
     subject: `${client.name} approved a change order`,
     content: {
       heading: `${client.name} approved a change order`,
-      paragraphs: [`${co.signer_name} signed "${co.title}" on ${job.project_name}. ${co.amount_cents > 0 ? `${fmt(co.amount_cents)} was added to` : `${fmt(-co.amount_cents)} was taken off`} the contract, which is now ${fmt(job.contract_cents)}.`],
+      paragraphs: [`${co.signer_name} signed "${co.title}" on ${job.project_name}. ${co.amount_cents > 0 ? `${fmt(co.amount_cents)} was added to` : `${fmt(-co.amount_cents)} was removed from`} the contract, which is now ${fmt(job.contract_cents)}.`],
       button: { label: 'Open the job', url: `${base}/jobs/${job.id}` },
     },
   }),

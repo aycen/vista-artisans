@@ -881,7 +881,7 @@ function validateChangeOrder(f) {
   if (m.error) errors.amount = m.error;
   return { values, errors, cents: m.value ? (values.kind === 'credit' ? -m.value : m.value) : 0 };
 }
-const contractChange = (c) => (c > 0 ? `${fmt(c)} added to the contract.` : `${fmt(-c)} taken off the contract.`);
+const contractChange = (c) => (c > 0 ? `${fmt(c)} added to the contract.` : `${fmt(-c)} removed from the contract.`);
 const changeOrderLink = (base, client, coId) => `${base}/c/${client.portal_token}/co/${coId}`;
 // Emails the client a link to sign. Returns a message for the job page.
 async function sendChangeOrder(db, org, co, req) {
@@ -927,7 +927,8 @@ route('POST', '/change-orders/:id/send', ({ db, org, id, req }) => changeOrderAc
 }));
 route('POST', '/change-orders/:id/delete', ({ db, org, id }) => changeOrderAction(db, org, id, async (co) => {
   await db.run('DELETE FROM change_orders WHERE id = ?', co.id);
-  return 'Change order deleted';
+  if (co.status !== 'approved') return 'Change order deleted';
+  return `Change order deleted. ${co.amount_cents > 0 ? `${fmt(co.amount_cents)} removed from` : `${fmt(-co.amount_cents)} added back to`} the contract.`;
 }));
 
 // ---------- Crew portal: job offers, referrals, requests, profile photos (migration 0020) ----------
@@ -2247,7 +2248,9 @@ async function health() {
         to_regclass('public.sms_messages') IS NOT NULL AS sms_inbox, to_regclass('public.change_orders') IS NOT NULL AS change_orders,
         to_regclass('public.job_offers') IS NOT NULL AS crew_portal,
         EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'job_offers' AND column_name = 'respond_by') AS offer_deadline,
-        to_regclass('public.calendar_events') IS NOT NULL AS events, to_regclass('public.job_log_entries') IS NOT NULL AS progress_log`);
+        to_regclass('public.calendar_events') IS NOT NULL AS events, to_regclass('public.job_log_entries') IS NOT NULL AS progress_log,
+        to_regclass('public.pay_changes') IS NOT NULL AS pay_changes,
+        coalesce((SELECT position('Deleting this would' in prosrc) > 0 FROM pg_proc WHERE proname = 'change_order_rules' LIMIT 1), false) AS co_delete`);
       if (!r.rows[0].payouts) throw new Error('Run supabase/migrations/0003_payouts.sql in the Supabase SQL Editor.');
       if (!r.rows[0].join_codes) throw new Error('Run supabase/migrations/0004_join_codes_and_job_dates.sql in the Supabase SQL Editor.');
       if (!r.rows[0].profiles) throw new Error('Run supabase/migrations/0005_company_profile_and_completion.sql in the Supabase SQL Editor.');
@@ -2268,6 +2271,7 @@ async function health() {
       if (!r.rows[0].events) throw new Error('Run supabase/migrations/0022_calendar_events.sql in the Supabase SQL Editor.');
       if (!r.rows[0].progress_log) throw new Error('Run supabase/migrations/0023_progress_log.sql in the Supabase SQL Editor.');
       if (!r.rows[0].pay_changes) throw new Error('Run supabase/migrations/0024_pay_changes.sql in the Supabase SQL Editor.');
+      if (!r.rows[0].co_delete) throw new Error('Run supabase/migrations/0025_delete_approved_change_orders.sql in the Supabase SQL Editor.');
     }),
     auth: await check(async () => { if ((await auth.getUser('not-a-real-token')) !== null) throw new Error('unexpected'); }),
   };

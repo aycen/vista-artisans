@@ -1609,13 +1609,19 @@ test('change orders signed by the client, the client portal, and reports with CS
     assert.match(decodeURIComponent(res.headers.get('location')), /already answered/);
     page = (await getPage(`/jobs/${job}`)).body;
     assert.equal(stat(page, 'contract'), '$4,600.00'); assert.match(page, /Includes \+\$600\.00 in change orders/); assert.match(page, /Signed by Ann Cole/);
-    r = await post(`/change-orders/${co}/delete`, {}); assert.match(decodeURIComponent(r.location), /can't be deleted/);
 
     // A credit agreed in person goes straight in; one larger than the contract is refused
     r = await post(`/jobs/${job}/change-orders`, { title: 'Skip closet', amount: '100', kind: 'credit', approval: 'approved' });
-    assert.match(decodeURIComponent(r.location), /\$100\.00 taken off the contract/);
+    assert.match(decodeURIComponent(r.location), /\$100\.00 removed from the contract/);
     r = await post(`/jobs/${job}/change-orders`, { title: 'Huge credit', amount: '99999', kind: 'credit', approval: 'approved' });
     assert.equal(r.status, 422); assert.match(r.body, /reduce the contract below \$0/);
+    assert.equal((await q('SELECT contract_cents::int FROM jobs WHERE id = $1', [job]))[0].contract_cents, 450000);
+    // Deleting an approved change order undoes it
+    const skip = (await q("SELECT id FROM change_orders WHERE job_id = $1 AND title = 'Skip closet'", [job]))[0].id;
+    assert.match((await getPage(`/jobs/${job}`)).body, /Delete this approved change order\? \$100\.00 will be added back to the contract\./);
+    r = await post(`/change-orders/${skip}/delete`, {}); assert.match(decodeURIComponent(r.location), /\$100\.00 added back to the contract/);
+    assert.equal((await q('SELECT contract_cents::int FROM jobs WHERE id = $1', [job]))[0].contract_cents, 460000);
+    r = await post(`/jobs/${job}/change-orders`, { title: 'Skip closet', amount: '100', kind: 'credit', approval: 'approved' });
     assert.equal((await q('SELECT contract_cents::int FROM jobs WHERE id = $1', [job]))[0].contract_cents, 450000);
 
     // Another one the client declines

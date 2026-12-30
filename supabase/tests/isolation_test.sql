@@ -314,7 +314,10 @@ select pg_temp.expect((select contract_cents from jobs where id = current_settin
 update change_orders set status = 'approved' where title = 'Extra';
 select pg_temp.expect((select contract_cents from jobs where id = current_setting('t.job')::bigint) = current_setting('t.contract')::bigint + 10000, 'approving adds it to the contract');
 select pg_temp.expect(pg_temp.fails($q$update change_orders set amount_cents = 1 where title = 'Extra'$q$), 'an approved change order is locked');
-select pg_temp.expect(pg_temp.fails($q$delete from change_orders where title = 'Extra'$q$), 'an approved change order cannot be deleted');
+delete from change_orders where title = 'Extra';
+select pg_temp.expect((select contract_cents from jobs where id = current_setting('t.job')::bigint) = current_setting('t.contract')::bigint, 'deleting an approved change order takes it back out of the contract');
+insert into change_orders (org_id, job_id, title, amount_cents, status) values (current_setting('t.vista')::uuid, current_setting('t.job')::bigint, 'Extra', 10000, 'approved');
+select pg_temp.expect((select contract_cents from jobs where id = current_setting('t.job')::bigint) = current_setting('t.contract')::bigint + 10000, 'an approved change order goes straight into the contract');
 select pg_temp.expect(pg_temp.denied($q$update change_orders set signer_name = 'Forged'$q$), 'companies cannot forge the client''s signature');
 select pg_temp.expect(pg_temp.fails(format($q$insert into change_orders (org_id, job_id, title, amount_cents, status) values (%L, %s, 'Too big', -999999999, 'approved')$q$,
   current_setting('t.vista'), current_setting('t.job'))), 'a credit cannot take the contract below zero');
