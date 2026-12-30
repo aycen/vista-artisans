@@ -356,6 +356,15 @@ test('full workflow', async () => {
   assert.match((await getPage(`/jobs/${deckJob}/assignments/remove?user_id=${await uid('carol@vista.test')}`)).body, /Remove this assignment\?/);
   r = await post(`/jobs/${deckJob}/assignments/remove?user_id=${await uid('carol@vista.test')}`, {}); assert.equal(r.status, 303);
   assert.equal(stat((await getPage(`/jobs/${deckJob}`)).body, 'payouts'), '$350.00');
+  // Pay changes are recorded: old and new amounts, who, when and why (raises and removals)
+  r = await post(`/jobs/${deckJob}/assignments`, { user_id: await uid('dave@vista.test'), payout: '400', reason: 'Added the closet' }); assert.equal(r.status, 303);
+  page = (await getPage(`/jobs/${deckJob}`)).body;
+  assert.match(page, /id="pay-changes"/); assert.match(page, /Pay changes \(3\)/);
+  assert.match(page, /\$350\.00 → \$400\.00<\/div>[\s\S]*?Added the closet[\s\S]*?\+\$50\.00/);
+  assert.match(page, /\$300\.00 → \$350\.00/); assert.match(page, /\$125\.50 → taken off the job/);
+  r = await post(`/jobs/${deckJob}/assignments`, { user_id: await uid('dave@vista.test'), payout: '400' });
+  assert.match((await getPage(`/jobs/${deckJob}`)).body, /Pay changes \(3\)/, 'saving the same pay is not a change');
+  r = await post(`/jobs/${deckJob}/assignments`, { user_id: await uid('dave@vista.test'), payout: '350' }); // back to 350 for the checks below
 
   // Carol (admin) sees Vista's data and can record a payment
   as('carol');
@@ -1606,7 +1615,7 @@ test('change orders signed by the client, the client portal, and reports with CS
     r = await post(`/jobs/${job}/change-orders`, { title: 'Skip closet', amount: '100', kind: 'credit', approval: 'approved' });
     assert.match(decodeURIComponent(r.location), /\$100\.00 taken off the contract/);
     r = await post(`/jobs/${job}/change-orders`, { title: 'Huge credit', amount: '99999', kind: 'credit', approval: 'approved' });
-    assert.equal(r.status, 422); assert.match(r.body, /more than the job/);
+    assert.equal(r.status, 422); assert.match(r.body, /reduce the contract below \$0/);
     assert.equal((await q('SELECT contract_cents::int FROM jobs WHERE id = $1', [job]))[0].contract_cents, 450000);
 
     // Another one the client declines

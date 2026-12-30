@@ -218,6 +218,7 @@ input[type=date],input[type=time]{min-width:0;max-width:100%;-webkit-appearance:
 .photo form{position:absolute;top:4px;right:4px;margin:0}
 .photo-del{width:28px;height:28px;min-height:0;padding:0;border-radius:50%;background:rgba(0,0,0,.55);color:#fff;font-size:18px;line-height:1;box-shadow:none}
 .photo-add{cursor:pointer}
+.pay-history{margin:4px 2px 12px}.pay-history summary{cursor:pointer;font-weight:600;font-size:15px}
 .log-actions{gap:10px;margin-top:10px;flex-wrap:nowrap}.log-actions>*{flex:1}
 .log-previews{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:10px}
 .log-thumb{position:relative;aspect-ratio:1;border-radius:10px;overflow:hidden;background:var(--surface-2)}.log-thumb img{width:100%;height:100%;object-fit:cover;display:block}
@@ -2393,7 +2394,7 @@ function outstandingPage({ jobs }) {
   ${jobList(jobs, 'Every completed job is paid in full.', { owed: true })}`, { back: { href: '/', label: 'Home' } });
 }
 
-function jobPage({ job, client, changeOrders = [], offers = [], expenses, payments, crew = [], members = [], subCrew = [], subs = [], canEmail = false, invoices = [], invoicing = {}, log = [], time = [], forms = {}, emails = [], flash }) {
+function jobPage({ job, client, changeOrders = [], offers = [], expenses, payments, crew = [], members = [], subCrew = [], subs = [], canEmail = false, invoices = [], invoicing = {}, log = [], payChanges = [], time = [], forms = {}, emails = [], flash }) {
   const jf = forms.job || { values: { status: job.status, start_date: job.start_date || '', end_date: job.end_date || '', notes: job.notes, address: job.address }, errors: {} };
   const editDetails = Boolean(forms.job);
   const cf = forms.change || { values: {}, errors: {} }; // open the form again when a save had errors
@@ -2462,9 +2463,18 @@ function jobPage({ job, client, changeOrders = [], offers = [], expenses, paymen
         ${subs.length ? html`<optgroup label="Subcontractors without an account">${subs.map((sb) => html`<option value="sub:${sb.id}" ${af.values.user_id === `sub:${sb.id}` ? raw('selected') : ''}>${sb.name}${sb.company ? ` (${sb.company})` : ''}</option>`)}</optgroup>` : ''}
       </select>${fieldErr(af.errors, 'user_id')}</div>
     <div>${input('payout', 'Fixed payout ($)', af.values, af.errors, { inputmode: 'decimal' })}</div></div>
+    ${crew.length || subCrew.length ? input('reason', 'Reason for a pay change (optional)', af.values, af.errors, { placeholder: 'Added the closet' }) : ''}
     <div class="hint">Add subs without an account on the <a href="/team#subs">Team page</a>. Subcontractors: the fixed amount for this job. W-2 employees: leave blank; they clock in and their hours × hourly rate count automatically. Each person sees only their own pay. Records only; nothing is paid through the app.</div>
     <div class="form-actions"><button type="submit" class="secondary">Assign / update payout</button></div>
   </form>` : ''}
+  ${payChanges.length ? html`<details class="pay-history" id="pay-changes"${payChanges.length <= 3 ? raw(' open') : ''}>
+    <summary>Pay changes (${payChanges.length})${(() => { const net = payChanges.reduce((a, c) => a + ((c.new_cents ?? 0) - c.old_cents), 0);
+      return net ? html` <span class="muted">· ${net > 0 ? '+' : '−'}${fmt(Math.abs(net))} overall</span>` : ''; })()}</summary>
+    <div class="list" style="margin-top:8px">${payChanges.map((c) => { const d = (c.new_cents ?? 0) - c.old_cents;
+      return html`<div class="li"><div class="main-t"><div class="t">${c.name}: ${fmt(c.old_cents)} → ${c.new_cents == null ? 'taken off the job' : fmt(c.new_cents)}</div>
+        <div class="s">${fmtWhen(c.changed_at)}${c.changed_by_name ? ` · by ${c.changed_by_name}` : ''}${c.reason ? ` · ${c.reason}` : ''}</div></div>
+        <div class="r"><span class="amt" style="color:${d > 0 ? 'var(--red)' : 'var(--green)'}">${d > 0 ? '+' : '−'}${fmt(Math.abs(d))}</span></div></div>`; })}</div>
+  </details>` : ''}
   ${offerSection(job, offers, members, crew, forms.offer || { values: {}, errors: {} })}
 
   ${time.length || w2.length ? html`<h2 id="time">Time clock</h2>
@@ -2533,7 +2543,7 @@ function changeOrderSection(job, client, changeOrders, cf, canEmail) {
         : co.status === 'declined' ? `Declined${co.decline_reason ? `: “${co.decline_reason}”` : ''}`
           : co.sent_at ? `Sent to ${co.sent_to} · ${fmtWhen(co.sent_at)}` : 'Not sent yet'}</div>
       ${co.status !== 'approved' ? html`<div class="row" style="gap:12px;margin-top:6px;flex-wrap:wrap">
-        ${coAction(`/change-orders/${co.id}/approve`, 'Mark approved', `Mark this approved? ${signed(co.amount_cents)} will be added to the contract.`)}
+        ${coAction(`/change-orders/${co.id}/approve`, 'Mark approved', `Mark this approved? ${co.amount_cents > 0 ? `${fmt(co.amount_cents)} will be added to the contract.` : `${fmt(-co.amount_cents)} will be taken off the contract.`}`)}
         ${canEmail ? coAction(`/change-orders/${co.id}/send`, co.sent_at ? 'Email again' : 'Email to client') : ''}
         <a href="/c/${client.portal_token}/co/${co.id}?preview=1" style="font-size:14px;font-weight:600" target="_blank" rel="noopener">Client's page</a>
         ${coAction(`/change-orders/${co.id}/delete`, 'Delete', 'Delete this change order?')}</div>` : ''}</div>
@@ -2543,8 +2553,8 @@ function changeOrderSection(job, client, changeOrders, cf, canEmail) {
     <label for="co-title">What's changing</label>
     <input id="co-title" name="title" value="${cf.values.title ?? ''}" class="${inv(cf.errors, 'title')}" placeholder="Paint the hallway ceiling">${fieldErr(cf.errors, 'title')}
     ${textarea('details', 'Details (optional)', cf.values, cf.errors, { placeholder: 'What exactly is included' })}
-    <div class="seg" role="radiogroup" aria-label="Add or credit" style="margin-top:12px">
-      ${[['add', 'Adds to contract'], ['credit', 'Credit']].map(([k, l]) => html`<label class="${kind === k ? 'on' : ''}" style="flex:1;text-align:center"><input type="radio" name="kind" value="${k}" ${kind === k ? raw('checked') : ''}>${l}</label>`)}
+    <div class="seg" role="radiogroup" aria-label="Add to or reduce the contract" style="margin-top:12px">
+      ${[['add', 'Add to contract'], ['credit', 'Reduce from contract']].map(([k, l]) => html`<label class="${kind === k ? 'on' : ''}" style="flex:1;text-align:center"><input type="radio" name="kind" value="${k}" ${kind === k ? raw('checked') : ''}>${l}</label>`)}
     </div>
     ${input('amount', 'Amount ($)', cf.values, cf.errors, { inputmode: 'decimal' })}
     <label class="check"><input type="radio" name="approval" value="send" ${approval === 'send' ? raw('checked') : ''}> <span>Send to ${client.name} to sign${client.email && canEmail ? ` (${client.email})` : ''}</span></label>

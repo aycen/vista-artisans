@@ -220,6 +220,10 @@ async function renderJob(db, org, id, extra = {}, status = 200) {
     members: await db.all(`SELECT m.*, coalesce(p.pay_type, 'sub') AS pay_type, p.hourly_rate_cents FROM org_members(?) m
       LEFT JOIN member_pay p ON p.org_id = ? AND p.user_id = m.user_id`, org, org),
     log: await progressLog(db, org, id),
+    payChanges: await db.all(`SELECT c.*, coalesce(nullif(m.full_name, ''), m.email, s.name, 'Former team member') AS name,
+        coalesce(nullif(b.full_name, ''), b.email, '') AS changed_by_name
+      FROM pay_changes c LEFT JOIN org_members(?) m ON m.user_id = c.user_id LEFT JOIN subcontractors s ON s.id = c.sub_id
+      LEFT JOIN org_members(?) b ON b.user_id = c.changed_by WHERE c.job_id = ? ORDER BY c.changed_at DESC, c.id DESC`, org, org, id),
     time: await timeFor(db, id),
     invoices: await db.all('SELECT * FROM invoices WHERE job_id = ? ORDER BY id DESC', id),
     invoicing: { enabled: !!(await payoutAccount(db, org)), testMode: stripe.testMode(), key: crypto.randomUUID() },
@@ -1199,8 +1203,10 @@ route('GET', '/reports/crew.csv', async ({ db, org, url }) => {
 
 route('POST', '/jobs/:id/assignments', async ({ db, org, id, form }) => {
   if (!(await db.get('SELECT id FROM jobs WHERE id = ? AND org_id = ?', id, org.org_id))) return notFound();
-  const values = { user_id: str(form.get('user_id'), 64), payout: form.get('payout') ?? '' };
+  const values = { user_id: str(form.get('user_id'), 64), payout: form.get('payout') ?? '', reason: str(form.get('reason'), 500) };
   const errors = {};
+  // The reason goes into the pay change history (migration 0024's trigger reads it).
+  await db.get("SELECT set_config('keystone.pay_reason', ?, true)", values.reason);
   const subId = /^sub:(\d{1,15})$/.exec(values.user_id)?.[1];
   if (!UUID_RE.test(values.user_id) && !subId) errors.user_id = 'Choose who to assign.';
   const amt = String(values.payout).trim() === '' ? { value: 0 } : parseMoney(values.payout, 'Payout');
@@ -2261,6 +2267,7 @@ async function health() {
       if (!r.rows[0].offer_deadline) throw new Error('Run supabase/migrations/0021_offer_deadline.sql in the Supabase SQL Editor.');
       if (!r.rows[0].events) throw new Error('Run supabase/migrations/0022_calendar_events.sql in the Supabase SQL Editor.');
       if (!r.rows[0].progress_log) throw new Error('Run supabase/migrations/0023_progress_log.sql in the Supabase SQL Editor.');
+      if (!r.rows[0].pay_changes) throw new Error('Run supabase/migrations/0024_pay_changes.sql in the Supabase SQL Editor.');
     }),
     auth: await check(async () => { if ((await auth.getUser('not-a-real-token')) !== null) throw new Error('unexpected'); }),
   };
